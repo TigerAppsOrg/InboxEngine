@@ -73,6 +73,89 @@ export function displayText(body: string): string {
   ).trimEnd();
 }
 
+// ── Sign-offs ────────────────────────────────────────────
+
+/**
+ * Closing phrases that open an email's sign-off block. A line must be one of these, optionally
+ * followed by a few filler words ("you", "everyone", "there", "soon", …) and any punctuation or
+ * emoji — no comma required ("Best!", "Cheers 🐯", "See you soon!!").
+ */
+const SIGN_OFF_PHRASES = [
+  'best', 'all the best', 'best regards', 'best wishes', 'kind regards', 'warm regards', 'warmest regards',
+  'warmest', 'warmly', 'warm wishes', 'regards', 'cheers', 'sincerely', 'yours', 'yours truly',
+  'yours sincerely', 'respectfully', 'cordially', 'thanks', 'thank you', 'thanks so much',
+  'thank you so much', 'many thanks', 'thanks again', 'thank you again', 'with gratitude', 'gratefully',
+  'love', 'with love', 'lots of love', 'xoxo', 'hugs', 'take care', 'stay safe', 'go tigers',
+  'see you', 'see ya', 'hope to see', 'can[\'’]?t wait to see', 'cannot wait to see',
+  'looking forward to seeing', 'excited to see', 'until next time', 'peace'
+];
+const SIGN_OFF_FILLER = String.raw`you|y['’]?all|everyone|everybody|all|of|u|there|soon|then|again|later|guys|folks|tigers|so|much|very`;
+// Longest first, so "best regards" is not read as "best" followed by " regards".
+const signOffAlternation = [...SIGN_OFF_PHRASES].sort((a, b) => b.length - a.length).join('|');
+const signOffLine = new RegExp(String.raw`^(?:${signOffAlternation})\b(?:\s+(?:${SIGN_OFF_FILLER})\b)*(.*)$`, 'iu');
+
+function isSignOffPhrase(line: string): boolean {
+  const m = signOffLine.exec(line);
+  if (!m) return false;
+  const rest = m[1];
+  // Only punctuation or emoji after the phrase: "Best", "Warmly,", "See you soon!!", "Cheers 🐯".
+  if (/^[\s\p{P}\p{S}]*$/u.test(rest)) return true;
+  // Or a short name after punctuation: "Best, Jane" / "Cheers — the PBMES board".
+  const name = /^[\p{P}\p{S}]+\s*(.+)$/u.exec(rest)?.[1].trim();
+  return !!name && name.split(/\s+/).length <= 4 && !/[\d@:/]/.test(name);
+}
+/** "–PBMES", "— The Board", "~ Jane": a dash or tilde directly followed by a name. */
+const dashSignOff = /^[-–—~]+\s*[^\s\d\-–—~@][^@\d]{0,40}$/u;
+const bulletLine = /^\s*(?:[-–—~*•▪◦·]|\d+[.)])\s/u;
+const detailLabel =
+  /^\W*(?:when|where|time|date|location|place|venue|room|rsvp|cost|price|tickets?|register|sign ?up|link|zoom)\s*[:\-–—]/i;
+const timeOrDate = /\b\d{1,2}(?::\d{2})?\s*(?:am|pm|a\.m\.|p\.m\.)|\b\d{1,2}\/\d{1,2}\b/i;
+const MAX_SIGNATURE_LINES = 4;
+
+/** A short trailing line that can only be a name, title or organization, never an event detail. */
+function isSignatureLine(line: string): boolean {
+  return (
+    line.length <= 60 &&
+    line.split(/\s+/).length <= 8 &&
+    !/@|https?:|www\./i.test(line) &&
+    !timeOrDate.test(line) &&
+    !detailLabel.test(line) &&
+    !line.endsWith('?')
+  );
+}
+
+function isSignOffOpener(line: string, previous: string | undefined): boolean {
+  if (line.length > 60) return false;
+  if (isSignOffPhrase(line)) return true;
+  // A dash line is a bullet, not a sign-off, when it continues a list.
+  return dashSignOff.test(line) && !(previous && (bulletLine.test(previous) || previous.endsWith(':')));
+}
+
+/**
+ * Remove a closing sign-off block ("Warmly,\nSoma: Princeton Undergraduate Bioethics Collective",
+ * "–PBMES", "Can't wait to see you there!\nLucy Chen\nVerkada Campus Ambassador") from the end of
+ * an email. The block must open with a recognized closing phrase or a dash signature and be followed
+ * by at most four short lines with no links, emails, times, dates or detail labels; anything else is
+ * left untouched, so event details are never cut. Used for display text only; stored bodies keep it.
+ */
+export function stripSignOff(text: string): string {
+  const lines = text.split('\n');
+  const filled = lines.map((l, i) => [i, l.trim()] as const).filter(([, l]) => l.length > 0);
+  if (filled.length < 2) return text;
+  let cut = -1;
+  // Try the earliest opener first so "Thanks!\n\nBest,\nJane" loses all three lines.
+  for (let k = Math.max(1, filled.length - 1 - MAX_SIGNATURE_LINES); k < filled.length; k++) {
+    const [index, line] = filled[k];
+    if (!isSignOffOpener(line, filled[k - 1]?.[1])) continue;
+    if (filled.slice(k + 1).every(([, l]) => isSignatureLine(l))) {
+      cut = index;
+      break;
+    }
+  }
+  if (cut < 0) return text;
+  return lines.slice(0, cut).join('\n').trimEnd();
+}
+
 // ── HTML → text ──────────────────────────────────────────
 
 const bodyText = compile({
