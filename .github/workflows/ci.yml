@@ -22,9 +22,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: npm
-      - run: npm ci
-      - run: npm run check
-      - run: npm test
+      - uses: oven-sh/setup-bun@v2
+      - run: sudo apt-get update && sudo apt-get install -y poppler-utils tesseract-ocr tesseract-ocr-eng
+      - run: bun install --frozen-lockfile
+      - run: bun run check
+      - run: bun run test
         env:
           TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/inbox_engine_test

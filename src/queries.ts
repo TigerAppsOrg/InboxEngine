@@ -31,6 +31,15 @@ export type MessageFilters = {
 
 type Row = Record<string, unknown>;
 
+/** LISTSERV locators are authenticated even after removing session parameters. */
+export function publicEventImage(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  try {
+    const url = new URL(value);
+    return /^https?:$/.test(url.protocol) && !url.username && !url.password && url.hostname !== 'lists.princeton.edu' ? value : null;
+  } catch { return null; }
+}
+
 function messageSummary(r: Row) {
   return {
     id: String(r.id),
@@ -104,6 +113,8 @@ export async function readMessages(sql: Sql, ids: string[], opts: { offset?: num
         nextOffset: offset + length < body.length ? offset + length : null,
         links: (r.links as string[]) ?? [],
         media: (r.media as unknown[]) ?? [],
+        attachmentProcessing: (r.attachmentProcessing as import('./attachments/selection-types.ts').AttachmentProcessing) ?? null,
+        extractionNotes: (r.extractionNotes as string[]) ?? [],
         organizationEvidence: (r.orgEvidence as { evidence?: string[] } | null)?.evidence ?? []
       };
     });
@@ -121,6 +132,8 @@ export async function messageChanges(sql: Sql, after: number, limit = 200) {
       bodyHtml: (r.bodyHtml as string) ?? null,
       links: r.links,
       media: r.media,
+      attachmentProcessing: (r.attachmentProcessing as import('./attachments/selection-types.ts').AttachmentProcessing) ?? null,
+      extractionNotes: (r.extractionNotes as string[]) ?? [],
       rfcMessageId: r.rfcMessageId ?? null,
       deliveryKey: r.deliveryKey ?? null,
       headersComplete: !!r.headersComplete,
@@ -171,10 +184,13 @@ function eventPayload(r: Row) {
     freeFood: !!r.freeFood,
     rsvpUrl: (r.rsvpUrl as string) ?? null,
     host: hostId ? organizationPayload(host, hostId, (r.hostOrgName as string) ?? null) : null,
+    hostName: (r.hostOrgName as string) ?? null,
     confidence: Number(r.confidence),
     publishable: !!r.publishable,
     extractionVersion: String(r.extractionVersion),
-    imageUrl: (r.imageUrl as string) ?? null,
+    imageUrl: publicEventImage(r.imageUrl),
+    attachmentEvidence: (r.attachmentEvidence as import('./attachments/types.ts').AttachmentEvidence[]) ?? [],
+    flyer: (r.flyer as import('./attachments/types.ts').FlyerCandidate) ?? null,
     /**
      * Listserv promotion: how many campus emails announced this event (its own email, if any, plus
      * reminder/cross-list emails folded into it) and when it was first announced. Official

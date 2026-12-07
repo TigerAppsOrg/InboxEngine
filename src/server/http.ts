@@ -189,7 +189,8 @@ export function createApp(sql: Sql, tokens = parseTokens()) {
     sentAt: z.string(),
     senderName: z.string().max(200).optional(),
     senderEmail: z.string().max(200).optional(),
-    listserv: z.string().max(40).optional()
+    listserv: z.string().max(40).optional(),
+    attachments: z.array(z.object({ url: z.string().max(4096), type: z.string().max(200).optional() })).max(40).optional()
   });
   app.post('/v1/analyze', async (c) => {
     const parsed = AnalyzeBody.safeParse(await c.req.json().catch(() => null));

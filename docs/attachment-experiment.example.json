@@ -1,0 +1,18 @@
+{
+  "repeats": 2,
+  "inputUsdPerMillion": 0.042,
+  "outputUsdPerMillion": 0,
+  "samples": [
+    {
+      "file": "flyer.png",
+      "subject": "Campus talk — see flyer",
+      "sentAt": "2026-11-29T15:00:00Z",
+      "candidates": {
+        "title": ["Campus talk", "Study break", "Concert"],
+        "startsAt": ["2026-11-30T22:00:00Z", "2026-12-01T22:00:00Z"],
+        "locationText": ["McCosh 50", "Frist MPR", "Zoom"]
+      },
+      "expected": { "title": "Campus talk", "startsAt": "2026-11-30T22:00:00Z", "locationText": "McCosh 50" }
+    }
+  ]
+}

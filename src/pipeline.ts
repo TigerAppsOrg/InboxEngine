@@ -16,7 +16,10 @@ import {
   type HeaderIdentity
 } from './core/index.ts';
 import { classifyMessage, CLASSIFIER_VERSION, classificationFingerprint } from './orgs/index.ts';
-import { extractEvents, extractorMode, type ExtractionResult } from './events/index.ts';
+import { extractEvents, extractorMode, extractionVersion, type ExtractionResult } from './events/index.ts';
+import { attachmentEnabled } from './attachments/enrich.ts';
+import type { AttachmentRef, AttachmentServices } from './attachments/types.ts';
+import { stripListservSessions } from './core/session-urls.ts';
 import type { Sql } from './store/db.ts';
 import { markDuplicates } from './sources/mpu-events.ts';
 
@@ -42,6 +45,7 @@ export type IngestOptions = {
   extractWithinDays?: number;
   extractor?: (input: Parameters<typeof extractEvents>[0]) => Promise<ExtractionResult>;
   now?: Date;
+  attachments?: AttachmentServices;
 };
 
 export type IngestOutcome = { id: string; canonicalId: string; created: boolean; extracted: boolean; events: number };
@@ -49,16 +53,24 @@ export type IngestOutcome = { id: string; canonicalId: string; created: boolean;
 const eventId = (message: string, idx: number) =>
   createHash('sha256').update(`${message}#${idx}`).digest('hex').slice(0, 24);
 
+// JSONB reorders object keys; compare values in a fixed order to avoid false re-extractions.
+function mediaFingerprint(value: unknown): string {
+  return JSON.stringify(((value ?? []) as AttachmentRef[]).map(m =>
+    [m.id, m.url, m.kind, m.name, m.alt ?? '', m.width ?? null, m.height ?? null]));
+}
+
 export async function ingestMessage(sql: Sql, raw: RawMessage, options: IngestOptions = {}): Promise<IngestOutcome> {
   const list = raw.listserv.toUpperCase();
   const id = messageId(list, raw.archiveId);
-  const subject = (raw.subject || '(No subject)').replace(new RegExp(`^\\[${list}\\]\\s*`, 'i'), '').trim() || '(No subject)';
+  const subject = stripListservSessions(raw.subject || '(No subject)').replace(new RegExp(`^\\[${list}\\]\\s*`, 'i'), '').trim() || '(No subject)';
   const [existing] = await sql`SELECT * FROM messages WHERE id = ${id}`;
 
   // Never downgrade a full body to an RSS preview.
   const keepBody = !!existing?.complete && !raw.complete;
-  const bodyHtml = keepBody ? (existing.bodyHtml as string | null) : (raw.bodyHtml ?? null);
-  const bodyText = keepBody ? String(existing.bodyText) : readableText(raw.bodyText || '', bodyHtml);
+  const originalHtml = keepBody ? (existing.bodyHtml as string | null) : (raw.bodyHtml ?? null);
+  const bodyHtml = originalHtml === null ? null : stripListservSessions(originalHtml);
+  const bodyText = stripListservSessions(keepBody ? String(existing.bodyText) : readableText(raw.bodyText || '', bodyHtml));
+  const media = keepBody ? existing?.media ?? [] : extractMedia(bodyHtml ?? '', raw.attachments ?? []);
   const complete = keepBody || raw.complete;
   const sender = resolveSender({
     name: raw.authorName,
@@ -74,6 +86,7 @@ export async function ingestMessage(sql: Sql, raw: RawMessage, options: IngestOp
     existing.subject === subject &&
     existing.bodyText === bodyText &&
     existing.complete === complete &&
+    mediaFingerprint(existing.media) === mediaFingerprint(media) &&
     (!raw.headers?.rfcMessageId || existing.rfcMessageId === raw.headers.rfcMessageId) &&
     (existing.orgEvidence as { hash?: string } | null)?.hash === classificationFingerprint(classInput);
   const classification = classifyMessage(classInput);
@@ -85,7 +98,7 @@ export async function ingestMessage(sql: Sql, raw: RawMessage, options: IngestOp
       id,
       listserv: list,
       archiveId: raw.archiveId,
-      sourceUrl: raw.sourceUrl ?? null,
+      sourceUrl: raw.sourceUrl ? stripListservSessions(raw.sourceUrl) : null,
       subject,
       senderName: sender.name,
       senderEmail: sender.email,
@@ -97,9 +110,7 @@ export async function ingestMessage(sql: Sql, raw: RawMessage, options: IngestOp
       bodyHtml,
       complete,
       links: sql.json(bodyHtml ? extractLinks(bodyHtml) : ((existing?.links as string[]) ?? [])),
-      media: sql.json(
-        (keepBody ? existing?.media : bodyHtml ? extractMedia(bodyHtml, raw.attachments ?? []) : existing?.media ?? []) as never
-      ),
+      media: sql.json(media as never),
       rfcMessageId: headers?.rfcMessageId ?? existing?.rfcMessageId ?? null,
       deliveryKey: key ?? existing?.deliveryKey ?? null,
       headersComplete: !!headers?.headersComplete || !!existing?.headersComplete,
@@ -132,24 +143,27 @@ export async function ingestMessage(sql: Sql, raw: RawMessage, options: IngestOp
   const [row] = await sql`SELECT * FROM messages WHERE id = ${canonicalId}`;
   const now = options.now ?? new Date();
   const withinDays = options.extractWithinDays ?? Number(process.env.EXTRACT_WITHIN_DAYS || 45);
-  const recent = now.getTime() - new Date(row.sentAt as string).getTime() <= withinDays * 86400_000;
+  const age = now.getTime() - new Date(row.sentAt as string).getTime();
+  const recent = age >= 0 && age <= withinDays * 86400_000;
   const mode = extractorMode();
   // A cross-posted copy reuses the canonical message's extraction; only the canonical copy's own
   // body changes (or a missing/outdated extraction) trigger another run.
-  const outdated = !row.extractionVersion || !String(row.extractionVersion).startsWith(mode === 'llm' ? 'llm' : 'rules');
+  const outdated = row.extractionVersion !== extractionVersion(mode);
   const needs = row.complete && recent && (outdated || (canonicalId === id && !unchanged));
   if (needs) {
-    const extractor = options.extractor ?? ((input) => extractEvents(input, mode));
+    const services = options.attachments ?? (attachmentEnabled() ? (await import('./attachments/runtime.ts')).attachmentServices(sql) : undefined);
+    const extractor = options.extractor ?? ((input) => extractEvents(input, mode, { attachments: services }));
     const result = await extractor({
       subject: String(row.subject),
       body: String(row.bodyText),
       sentAt: new Date(row.sentAt as string),
       links: row.links as string[],
+      attachments: (row.media as AttachmentRef[]) ?? [],
       listserv: String(row.listserv),
       organizationId: (row.organizationId as string) ?? null,
       organizationName: (row.organizationName as string) ?? null
     });
-    await saveExtraction(sql, canonicalId, result);
+    await saveExtraction(sql, canonicalId, { ...result, version: extractionVersion(mode) });
     if (result.events.length) await markDuplicates(sql);
     outcome.extracted = true;
     outcome.events = result.events.length;
@@ -216,7 +230,9 @@ export async function saveExtraction(sql: Sql, messageIdValue: string, result: E
         hostOrgName: e.hostOrganizationName,
         confidence: e.confidence,
         publishable: e.publishable,
-        extractionVersion: result.version
+        extractionVersion: result.version,
+        attachmentEvidence: tx.json((e.attachmentEvidence ?? []) as never),
+        flyer: e.flyer ? tx.json(e.flyer as never) : null
       };
       await tx`
         INSERT INTO events ${tx(row)}
@@ -227,7 +243,8 @@ export async function saveExtraction(sql: Sql, messageIdValue: string, result: E
           longitude = excluded.longitude, room = excluded.room, online = excluded.online, tags = excluded.tags,
           free_food = excluded.free_food, rsvp_url = excluded.rsvp_url, host_org_id = excluded.host_org_id,
           host_org_name = excluded.host_org_name, confidence = excluded.confidence, publishable = excluded.publishable,
-          extraction_version = excluded.extraction_version, updated_at = now(), revision = nextval('revision_seq')`;
+          extraction_version = excluded.extraction_version, attachment_evidence = excluded.attachment_evidence,
+          flyer = excluded.flyer, updated_at = now(), revision = nextval('revision_seq')`;
     }
     await tx`
       UPDATE events SET status = 'withdrawn', updated_at = now(), revision = nextval('revision_seq')
@@ -235,6 +252,7 @@ export async function saveExtraction(sql: Sql, messageIdValue: string, result: E
     await tx`
       UPDATE messages SET extraction_version = ${result.version}, extraction_method = ${result.method},
         is_event = ${result.isEventAnnouncement}, extraction_notes = ${tx.json(result.notes)},
+        attachment_processing = ${result.attachmentProcessing ? tx.json(result.attachmentProcessing as never) : null},
         updated_at = now(), revision = nextval('revision_seq')
       WHERE id = ${messageIdValue}`;
   });

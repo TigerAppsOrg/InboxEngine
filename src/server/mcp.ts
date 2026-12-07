@@ -69,7 +69,8 @@ export const TOOLS = {
       sent_at: z.string().describe('ISO timestamp the email was sent.'),
       sender_name: z.string().max(200).optional(),
       sender_email: z.string().max(200).optional(),
-      listserv: z.string().max(40).optional()
+      listserv: z.string().max(40).optional(),
+      attachments: z.array(z.object({ url: z.string().max(4096), type: z.string().max(200).optional() })).max(40).optional()
     }
   },
   archive_status: {
@@ -99,7 +100,8 @@ export async function runTool(sql: Sql, name: ToolName, input: Record<string, un
         sentAt: String(input.sent_at),
         senderName: input.sender_name as string | undefined,
         senderEmail: input.sender_email as string | undefined,
-        listserv: input.listserv as string | undefined
+        listserv: input.listserv as string | undefined,
+        attachments: input.attachments as { url: string; type?: string }[] | undefined
       });
     case 'archive_status':
       return status(sql);

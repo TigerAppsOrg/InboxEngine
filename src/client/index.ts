@@ -48,10 +48,14 @@ export type EngineEvent = {
   freeFood: boolean;
   rsvpUrl: string | null;
   host: EngineOrganization | null;
+  /** Literal host name remains available when it has no registry ID. */
+  hostName?: string | null;
   confidence: number;
   publishable: boolean;
   extractionVersion: string;
   imageUrl: string | null;
+  attachmentEvidence?: import('../attachments/types.ts').AttachmentEvidence[];
+  flyer?: import('../attachments/types.ts').FlyerCandidate | null;
   /** How many campus listserv emails announced this event, on which lists, and when first. */
   announcements: { emails: number; listservs: string[]; firstAnnouncedAt: string | null };
   /** Recurring official events share a series (same host + title); `size` counts occurrences in the feed. */

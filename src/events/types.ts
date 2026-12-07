@@ -1,4 +1,5 @@
 import type { EventTag } from './taxonomy.ts';
+import type { AttachmentRef, AttachmentEvidence, FlyerCandidate } from '../attachments/types.ts';
 
 /** Everything an extractor needs about one email. `body` is readable text (see core/readableText). */
 export type ExtractionInput = {
@@ -6,6 +7,7 @@ export type ExtractionInput = {
   body: string;
   sentAt: Date;
   links?: string[];
+  attachments?: AttachmentRef[];
   listserv?: string;
   /** Resolved sender organization (from the org classifier), used as the default host. */
   organizationId?: string | null;
@@ -13,6 +15,8 @@ export type ExtractionInput = {
 };
 
 export type ExtractedEvent = {
+  attachmentEvidence?: AttachmentEvidence[];
+  flyer?: FlyerCandidate | null;
   title: string;
   summary: string;
   /** ISO-8601 UTC instant. */
@@ -47,4 +51,5 @@ export type ExtractionResult = {
   isEventAnnouncement: boolean;
   events: ExtractedEvent[];
   notes: string[];
+  attachmentProcessing?: import('../attachments/selection-types.ts').AttachmentProcessing;
 };

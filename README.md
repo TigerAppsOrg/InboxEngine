@@ -53,6 +53,15 @@ Two sources feed one `events` table:
 (`claude-opus-5` by default, `EXTRACTION_MODEL` to override) with structured outputs and server-side
 refusal fallbacks, and falls back to rules if the API fails. The prompt treats email as untrusted data.
 
+Optional attachment fallback runs after canonical deduplication only when email lacks an exact
+time/location or yields no events. `ATTACHMENT_EXTRACTION=jev-haiku` selects useful attachments
+with Jev and extracts selected images with Haiku (embedded PDF text is preferred when available).
+The default is `off`; `local` retains the legacy OCR path. Native Haiku calls require a separately
+configured Anthropic key; the current image tests use explicit assistant stand-ins for that stage.
+See [attachment selection and setup](docs/attachment-selection.md) and the
+[extraction/hosting proposal](docs/attachment-extraction.md). Hosting remains separate and deferred:
+LISTSERV attachment links never become public `imageUrl` values.
+
 ### Sync contract
 Every insert/update/withdrawal bumps a global `revision`. Consumers persist a cursor:
 
@@ -82,17 +91,17 @@ All `/v1/*` and `/mcp` routes require `Authorization: Bearer <token>` (per-clien
 
 MCP tools: `search_emails`, `read_emails`, `search_events`, `get_event`, `search_organizations`,
 `analyze_email`, `archive_status` — all annotated read-only/idempotent. Local agents:
-`DATABASE_URL=… npm run mcp` (stdio).
+`DATABASE_URL=… bun run mcp` (stdio).
 
 ## Run
 
 ```sh
-npm ci
+bun install
 cp .env.example .env         # set DATABASE_URL, API_TOKENS, LISTSERV_* 
-npm run migrate
-npm start                    # API + MCP on :8300; RUN_WORKER=true also runs the poller
-npm run worker               # or run the poller separately
-npm test                     # set TEST_DATABASE_URL to a disposable DB for the integration test
+bun run migrate
+bun run start                # API + MCP on :8300; RUN_WORKER=true also runs the poller
+bun run worker               # or run the poller separately
+bun run test                 # set TEST_DATABASE_URL to a disposable DB for the integration test
 ```
 
 Backfill TigerInbox's archive JSON: `npm run import:json -- ../TigerMail/data/*.json`.
@@ -121,5 +130,11 @@ checksummed `git archive` to S3 and runs the `InboxEngineDeploy` SSM document on
 
 ## Privacy
 - Reads public LISTSERV archives through a NOMAIL service account and the public MyPrincetonU feed; sends nothing.
-- `EVENT_EXTRACTOR=rules` never sends email content off-host. `llm` sends message text to Anthropic.
+- Rules email extraction is local; `EVENT_EXTRACTOR=llm` sends email text to Anthropic.
+- Independently, `ATTACHMENT_EXTRACTION=jev-haiku` sends attachment images/text and event context
+  to Jev, then selected images/text and bounded email context to Anthropic. Use `off` or `local`
+  with rules email extraction to keep all content on-host.
+- Local attachment mode caches private PDF/OCR text, not source binaries. LLM mode also sends
+  extracted attachment text to Anthropic; the standalone Jev comparison sends its supplied images/text
+  to TypeSafe. Keys belong in ignored local environment files; never commit them.
 - The API is token-gated. Treat all email text as untrusted when rendering (use `displayHtml`).

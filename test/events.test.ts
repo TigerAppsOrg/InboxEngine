@@ -33,6 +33,24 @@ test('bare 5:30 means evening', () => {
   assert.equal(r.events[0]?.startsAt, '2026-09-28T21:30:00.000Z');
 });
 
+test('explicit future dates anchor separately parsed clock times instead of the send day', () => {
+  const sentAt = new Date('2026-11-30T19:36:00Z');
+  const concert = extractWithRules({ subject: 'Ensemble concert this Wednesday',
+    body: 'Join our concert! Wednesday, Dec 2 @ 8 PM | Richardson Auditorium', sentAt });
+  assert.equal(concert.events[0]?.startsAt, '2026-12-03T01:00:00.000Z');
+  assert.equal(concert.events[0]?.locationName, 'Richardson Auditorium');
+  const workshop = extractWithRules({ subject: 'Cooking workshop',
+    body: 'This Saturday we are having a workshop! Join us in Maple Community Kitchen at 3:00pm.', sentAt });
+  assert.equal(workshop.events[0]?.startsAt, '2026-12-05T20:00:00.000Z');
+  assert.equal(workshop.events[0]?.locationText, 'Maple Community Kitchen');
+  assert.equal(workshop.events[0]?.locationId, null, 'unlisted venue must not invent coordinates');
+});
+
+test('multiple separate dates do not borrow an unrelated clock time', () => {
+  const result = extractWithRules({ subject: 'Campus talk', body: 'Monday or Tuesday. Time: 3pm.\nWhere: Frist MPR', sentAt });
+  assert.ok(!result.events.length || result.events[0].timePrecision === 'date');
+});
+
 test('sales, deadlines and applications are not events', () => {
   for (const [subject, body] of [
     ['Selling my desk', 'Pick up at Butler by Friday 5pm'],

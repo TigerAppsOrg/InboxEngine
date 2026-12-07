@@ -4,12 +4,12 @@
  * several events are left to the LLM extractor, which returns a list.
  */
 import * as chrono from 'chrono-node';
-import { CAMPUS_TZ, campusLocalString, campusLocalToUtc } from './time.ts';
+import { campusLocalString, campusLocalToUtc } from './time.ts';
 import { resolveLocation, ONLINE_LOCATION_ID, getLocation, type LocationMatch } from './locations.ts';
 import { tagsFromText, TAG_RULES } from './taxonomy.ts';
 import type { ExtractedEvent, ExtractionInput, ExtractionResult } from './types.ts';
 
-export const RULES_VERSION = 'rules-1';
+export const RULES_VERSION = 'rules-3';
 
 const EVENT_WORDS =
   /\b(?:join us|come (?:to|out|by|join)|rsvp|event|talk|workshop|info(?:rmation)? session|study break|meeting|panel|screening|performance|concert|game night|tabling|open house|party|social|mixer|dinner|lunch|brunch|tournament|hackathon|lecture|seminar|colloquium|reading|exhibit(?:ion)? opening|tryouts?|auditions?|showcase|fair|celebration|vigil|service|mass|ceremony|kickoff|meetup|gathering)\b/i;
@@ -58,6 +58,7 @@ const tidy = (phrase: string) => phrase.replace(/[\s.,;:!]+$/, '').trim();
 
 export function locationCandidates(text: string): string[] {
   const out: string[] = [];
+  for (const m of text.matchAll(/\|\s*([A-Z][^\n|]{2,100})/g)) out.push(m[1].trim());
   for (const m of text.matchAll(/(?:^|\n)\s*(?:📍|\*?\s*(?:location|where|place|venue|room)\s*\*?\s*[:\-–—])\s*([^\n]{2,120})/gi))
     out.push(m[1].trim());
   for (const m of text.matchAll(/📍\s*([^\n]{2,120})/g)) out.push(m[1].trim());
@@ -75,11 +76,13 @@ export function findLocation(text: string): { phrase: string; match: LocationMat
   }
   const label = /(?:^|\n)\s*(?:📍|\*?\s*(?:location|where|place|venue|room)\s*\*?\s*[:\-–—])\s*([^\n]{2,120})/i.exec(text);
   if (label) return { phrase: tidy(label[1]), match: null, online: ONLINE.test(label[1]) || /^(?:zoom|online|virtual)/i.test(label[1].trim()) };
+  const namedPlace = candidates.find(phrase => /\b(?:Kitchen|Auditorium|Lounge|Theat(?:re|er)|Courtyard|Studio)\b/.test(phrase));
+  if (namedPlace) return { phrase: namedPlace, match: null, online: false };
   if (ONLINE.test(text)) return { phrase: 'Online', match: null, online: true };
   return null;
 }
 
-type Pick = { start: Date; end: Date | null; exact: boolean; index: number; inSubject: boolean };
+type Pick = { start: Date; end: Date | null; exact: boolean; hasDay: boolean; index: number; inSubject: boolean };
 
 /** A Date whose *host-local* wall clock equals the campus wall clock at `instant`. */
 function campusWallClock(instant: Date): Date {
@@ -119,20 +122,36 @@ function pickDate(subject: string, body: string, sentAt: Date): Pick | null {
       if (start.getTime() < from || start.getTime() > until) continue;
       let end = r.end ? toInstant(r.end, r.end.isCertain('meridiem') ? 0 : shift && (r.end.get('hour') ?? 0) <= 11 ? 12 : 0) : null;
       if (end && end.getTime() <= start.getTime()) end = null;
-      results.push({ start, end, exact, index: r.index, inSubject });
+      results.push({ start, end, exact, hasDay, index: r.index, inSubject });
     }
   };
   scan(subject, true);
   scan(body.slice(0, 6000), false);
   if (!results.length) return null;
-  // Prefer an exact time. A subject date with no time borrows the body's first exact time that
-  // falls on the same campus-local day.
+  // Prefer explicitly dated clock times. Chrono splits "Dec 2 @ 8 PM" and prose such as
+  // "this Saturday ... at 3pm" into date-only and time-only results. A unique explicit day
+  // anchors those clock times; never replace it with the send day or splice ambiguous days.
   const exact = results.filter((r) => r.exact);
-  const subj = results.find((r) => r.inSubject);
-  if (subj && !subj.exact) {
-    const day = subj.start.toLocaleDateString('en-CA', { timeZone: CAMPUS_TZ });
-    const same = exact.find((r) => r.start.toLocaleDateString('en-CA', { timeZone: CAMPUS_TZ }) === day);
-    if (same) return same;
+  const datedExact = exact.find(r => r.hasDay);
+  if (datedExact) return datedExact;
+  const dated = results.filter(r => r.hasDay);
+  if (dated.length) {
+    const days = new Set(dated.map(r => campusLocalString(r.start).slice(0, 10)));
+    if (days.size === 1 && exact.length) {
+      const date = [...days][0];
+      const clock = exact[0];
+      const start = campusLocalToUtc(`${date}T${campusLocalString(clock.start).slice(11, 16)}`)!;
+      let end: Date | null = null;
+      if (clock.end) {
+        const sourceDay = campusLocalString(clock.start).slice(0, 10);
+        const endLocal = campusLocalString(clock.end);
+        const dayOffset = Date.parse(`${endLocal.slice(0, 10)}T00:00:00Z`) - Date.parse(`${sourceDay}T00:00:00Z`);
+        const endDay = new Date(Date.parse(`${date}T00:00:00Z`) + dayOffset).toISOString().slice(0, 10);
+        end = campusLocalToUtc(`${endDay}T${endLocal.slice(11, 16)}`);
+      }
+      return { ...clock, start, end, hasDay: true };
+    }
+    return dated[0];
   }
   return exact[0] ?? results[0];
 }
@@ -141,6 +160,7 @@ export function extractWithRules(input: ExtractionInput): ExtractionResult {
   const notes: string[] = [];
   const text = `${input.subject}\n${input.body}`;
   const when = pickDate(input.subject, input.body, input.sentAt);
+  if (when && !when.hasDay) notes.push('date inferred from send day: only a clock time was stated');
   const where = findLocation(input.body) ?? findLocation(input.subject);
   const freeFood = TAG_RULES['free food'].test(text) || input.listserv === 'FREEFOOD';
 

@@ -16,7 +16,7 @@ import type { ExtractedEvent, ExtractionInput, ExtractionResult } from './types.
 export const LLM_VERSION = 'llm-1';
 export const DEFAULT_EXTRACTION_MODEL = 'claude-opus-5';
 
-const EventSchema = z.object({
+export const EventSchema = z.object({
   title: z.string().describe('Concise event name (not the email subject line if that is generic).'),
   summary: z.string().describe('1–3 plain sentences: what it is, who it is for, anything to bring or know.'),
   start_local: z
@@ -35,7 +35,7 @@ const EventSchema = z.object({
   host: z.string().nullable().describe('Hosting organization name as written in the email, or null.')
 });
 
-const ResultSchema = z.object({
+export const ResultSchema = z.object({
   is_event_announcement: z
     .boolean()
     .describe('True if the email announces one or more attendable events with a date.'),
@@ -52,7 +52,7 @@ Rules:
 - Copy location text as written; do not invent a building.
 - Digest emails may contain several events; list each separately. Skip events that already ended before the send time.`;
 
-type Options = { client?: Anthropic; model?: string };
+type Options = { client?: Anthropic; model?: string; signal?: AbortSignal };
 
 export async function extractWithClaude(input: ExtractionInput, options: Options = {}): Promise<ExtractionResult> {
   const client = options.client ?? new Anthropic();
@@ -80,11 +80,15 @@ ${(input.links ?? []).slice(0, 40).join('\n')}
 </links>`
       }
     ]
-  });
+  }, { signal: options.signal });
   if (response.stop_reason === 'refusal' || !response.parsed_output)
     return { version: LLM_VERSION, method: 'llm', isEventAnnouncement: false, events: [], notes: [`no structured output (${response.stop_reason})`] };
 
-  const parsed = response.parsed_output;
+  return normalizeModelResult(input, response.parsed_output, model);
+}
+
+/** Shared validation/normalization for text and attachment model adapters. */
+export function normalizeModelResult(input: ExtractionInput, parsed: z.infer<typeof ResultSchema>, model: string): ExtractionResult {
   const notes: string[] = [];
   const events: ExtractedEvent[] = [];
   const earliest = input.sentAt.getTime() - 6 * 3600_000;
@@ -94,7 +98,8 @@ ${(input.links ?? []).slice(0, 40).join('\n')}
       continue;
     }
     const start = campusLocalToUtc(e.start_local);
-    if (!start || start.getTime() < earliest) {
+    if (!start || start.getTime() < earliest || start.getTime() > input.sentAt.getTime() + 180 * 86400_000
+      || campusLocalString(start).slice(0, e.start_local.length) !== e.start_local) {
       notes.push(`skipped "${e.title}": unparseable or past date ${e.start_local}`);
       continue;
     }
@@ -123,7 +128,7 @@ ${(input.links ?? []).slice(0, 40).join('\n')}
       freeFood: e.free_food,
       rsvpUrl: rsvp,
       hostOrganizationId: host?.id ?? input.organizationId ?? null,
-      hostOrganizationName: host?.name ?? input.organizationName ?? null,
+      hostOrganizationName: host?.name ?? input.organizationName ?? e.host ?? null,
       confidence: Number(Math.min(1, confidence).toFixed(2)),
       publishable: complete && confidence >= 0.7
     });

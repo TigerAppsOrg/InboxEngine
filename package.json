@@ -24,6 +24,11 @@
     "import:json": "tsx --env-file-if-exists=.env scripts/import-json.ts",
     "build:locations": "tsx scripts/build-locations.ts",
     "check": "tsc --noEmit",
+    "configure:jev": "bun scripts/configure-jev.ts",
+    "configure:haiku": "bun scripts/configure-jev.ts haiku",
+    "experiment:selection": "node --env-file-if-exists=.env.local --import tsx scripts/test-attachment-selection.ts",
+    "experiment:attachments": "tsx --env-file-if-exists=.env --env-file-if-exists=.env.local scripts/compare-attachments.ts",
+    "reextract:recent": "tsx --env-file-if-exists=.env --env-file-if-exists=.env.local scripts/reextract-recent.ts",
     "test": "node --import tsx --test test/*.test.ts"
   },
   "dependencies": {
@@ -40,6 +45,7 @@
     "linkifyjs": "^4.3.3",
     "postgres": "^3.4.5",
     "sanitize-html": "^2.17.7",
+    "sharp": "^0.35.5",
     "tsx": "^4.20.5",
     "zod": "^4.6.5"
   },
@@ -47,7 +53,6 @@
     "@types/html-to-text": "^9.0.4",
     "@types/node": "^24.0.0",
     "@types/sanitize-html": "^2.16.1",
-    "sharp": "^0.35.5",
     "typescript": "^5.9.2"
   }
 }
