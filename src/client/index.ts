@@ -58,6 +58,7 @@ export type EngineEvent = {
   confidence: number;
   publishable: boolean;
   extractionVersion: string;
+  /** Browser-accessible official image or sanitized listserv flyer/PDF preview; never an archive-session URL. */
   imageUrl: string | null;
   /** How many campus listserv emails announced this event, on which lists, and when first. */
   announcements: { emails: number; listservs: string[]; firstAnnouncedAt: string | null };

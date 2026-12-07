@@ -31,7 +31,7 @@ export function cleanMediaUrl(raw: string): string | null {
     if (parsed.hostname === 'lists.princeton.edu') {
       const pairs = [...parsed.searchParams.entries()];
       if (parsed.pathname !== '/cgi-bin/wa' || !pairs.some(([k]) => k.toUpperCase() === 'A3')) return null;
-      const kept = pairs.filter(([k]) => !['X', 'Y', 'PASSWORD', 'HEADER', 'XSS'].includes(k.toUpperCase()));
+      const kept = pairs.filter(([k]) => ['A3', 'L', 'P', 'T', 'N'].includes(k.toUpperCase()));
       parsed.search = new URLSearchParams(kept).toString();
     }
     parsed.hash = '';
@@ -62,7 +62,8 @@ export function extractMedia(bodyHtml: string, attachments: { url: string; type?
         ignored.add(url);
         return;
       }
-      const name = new URL(url).pathname.split('/').pop() || 'image';
+      const parsed = new URL(url);
+      const name = (parsed.searchParams.get('N') || parsed.pathname.split('/').pop() || 'image').slice(0, 200);
       images.push({ url, kind: 'image', name, alt: (a.alt || 'Email image').slice(0, 300), width, height });
     }
   });

@@ -161,6 +161,12 @@ function eventDescription(r: Row): string {
   return stripSignOff(text).slice(0, DESCRIPTION_MAX);
 }
 
+export function publicEventImage(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  try { const u = new URL(value); return /^https?:$/.test(u.protocol) && !u.username && !u.password && u.hostname !== 'lists.princeton.edu' ? value : null; }
+  catch { return null; }
+}
+
 function eventPayload(r: Row) {
   const hostId = (r.hostOrgId as string) ?? null;
   const host = hostId ? getOrganization(hostId) : undefined;
@@ -189,7 +195,7 @@ function eventPayload(r: Row) {
     confidence: Number(r.confidence),
     publishable: !!r.publishable,
     extractionVersion: String(r.extractionVersion),
-    imageUrl: (r.imageUrl as string) ?? null,
+    imageUrl: publicEventImage(r.imageUrl),
     /**
      * Listserv promotion: how many campus emails announced this event (its own email, if any, plus
      * reminder/cross-list emails folded into it) and when it was first announced. Official

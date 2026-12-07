@@ -53,6 +53,15 @@ Two sources feed one `events` table:
 (`claude-opus-5` by default, `EXTRACTION_MODEL` to override) with structured outputs and server-side
 refusal fallbacks, and falls back to rules if the API fails. The prompt treats email as untrusted data.
 
+### Flyer previews (opt-in)
+
+`FLYER_PREVIEWS=true` forwards sanitized PNG/JPEG flyers and first-page PDF previews to configured
+S3 storage for public browser display. It runs after deduplication and event extraction, for a
+single active, publishable listserv event only. No OCR or AI is used and event facts are unchanged.
+Event `imageUrl` carries a stable preview URL; originals and LISTSERV sessions are never published.
+Ambiguous bundles abstain. Defaults remain off; storage/infrastructure must be configured separately.
+See [configuration, limits, privacy, removal, and Forum handoff](docs/attachment-forwarding.md).
+
 ### Sync contract
 Every insert/update/withdrawal bumps a global `revision`. Consumers persist a cursor:
 
@@ -112,6 +121,9 @@ Regenerate the venue gazetteer from The Forum's campus map export with `npm run 
 curate aliases in `src/events/data/location-overrides.json`.
 
 ## Deployment
+
+Deployment continues to use npm and Node. Install Poppler (`pdfinfo`, `pdftoppm`)
+before enabling PDF previews.
 `main` deploys automatically after CI: GitHub OIDC (`InboxEngineGitHubDeployRole`) uploads a
 checksummed `git archive` to S3 and runs the `InboxEngineDeploy` SSM document on the
 `the-forum-web` EC2 host, which executes `deploy/run-release.sh` (npm ci, migrations, systemd
@@ -120,6 +132,9 @@ checksummed `git archive` to S3 and runs the `InboxEngineDeploy` SSM document on
 `/inbox-engine/production/environment`; the database is `inbox_engine` on the shared RDS instance.
 
 ## Privacy
-- Reads public LISTSERV archives through a NOMAIL service account and the public MyPrincetonU feed; sends nothing.
+- Reads LISTSERV archives through a NOMAIL service account and the public MyPrincetonU feed; never sends email.
 - `EVENT_EXTRACTOR=rules` never sends email content off-host. `llm` sends message text to Anthropic.
+- Optional flyer previews are public mail-derived images, including any visible personal information.
+  Only sanitized raster previews are uploaded; original images/PDFs are discarded after processing.
+  This sends selected previews to configured S3 storage even with rules-only extraction.
 - The API is token-gated. Treat all email text as untrusted when rendering (use `displayHtml`).

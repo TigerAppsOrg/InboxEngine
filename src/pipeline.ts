@@ -1,3 +1,7 @@
+import { forwardFlyer } from './flyers/forward.ts';
+import type { PreviewServices } from './flyers/types.ts';
+import { stripListservSessions } from './core/session-urls.ts';
+import type { MediaRef } from './core/media.ts';
 /**
  * Source-agnostic ingestion: normalize → attribute sender → classify organization →
  * reconcile cross-posts → extract events → persist. Every source (LISTSERV archive poller,
@@ -42,6 +46,7 @@ export type IngestOptions = {
   extractWithinDays?: number;
   extractor?: (input: Parameters<typeof extractEvents>[0]) => Promise<ExtractionResult>;
   now?: Date;
+  previews?: PreviewServices;
 };
 
 export type IngestOutcome = { id: string; canonicalId: string; created: boolean; extracted: boolean; events: number };
@@ -57,8 +62,10 @@ export async function ingestMessage(sql: Sql, raw: RawMessage, options: IngestOp
 
   // Never downgrade a full body to an RSS preview.
   const keepBody = !!existing?.complete && !raw.complete;
-  const bodyHtml = keepBody ? (existing.bodyHtml as string | null) : (raw.bodyHtml ?? null);
-  const bodyText = keepBody ? String(existing.bodyText) : readableText(raw.bodyText || '', bodyHtml);
+  const html = keepBody ? (existing.bodyHtml as string | null) : (raw.bodyHtml ?? null);
+  const bodyHtml = html ? stripListservSessions(html) : null;
+  const bodyText = stripListservSessions(keepBody ? String(existing.bodyText) : readableText(raw.bodyText || '', bodyHtml));
+  const media = keepBody ? existing?.media ?? [] : extractMedia(bodyHtml ?? '', raw.attachments ?? []);
   const complete = keepBody || raw.complete;
   const sender = resolveSender({
     name: raw.authorName,
@@ -68,7 +75,7 @@ export async function ingestMessage(sql: Sql, raw: RawMessage, options: IngestOp
     viaHoagie: raw.viaHoagie || existing?.via === 'HoagieMail'
   });
   const classInput = { subject, body: bodyText, sender: sender.name, senderEmail: sender.email, listserv: list };
-  const unchanged =
+  const textUnchanged =
     existing &&
     existing.classifierVersion === CLASSIFIER_VERSION &&
     existing.subject === subject &&
@@ -76,6 +83,8 @@ export async function ingestMessage(sql: Sql, raw: RawMessage, options: IngestOp
     existing.complete === complete &&
     (!raw.headers?.rfcMessageId || existing.rfcMessageId === raw.headers.rfcMessageId) &&
     (existing.orgEvidence as { hash?: string } | null)?.hash === classificationFingerprint(classInput);
+  const mediaFingerprint = (items: MediaRef[]) => JSON.stringify(items.map(m => [m.id, m.url, m.name, m.alt, m.width, m.height]));
+  const unchanged = textUnchanged && mediaFingerprint((existing.media ?? []) as MediaRef[]) === mediaFingerprint(media as MediaRef[]);
   const classification = classifyMessage(classInput);
   const headers = raw.headers ?? null;
   const key = complete && headers && bodyHtml ? deliveryKey(headers, bodyHtml) : null;
@@ -85,7 +94,7 @@ export async function ingestMessage(sql: Sql, raw: RawMessage, options: IngestOp
       id,
       listserv: list,
       archiveId: raw.archiveId,
-      sourceUrl: raw.sourceUrl ?? null,
+      sourceUrl: raw.sourceUrl ? stripListservSessions(raw.sourceUrl) : null,
       subject,
       senderName: sender.name,
       senderEmail: sender.email,
@@ -97,9 +106,7 @@ export async function ingestMessage(sql: Sql, raw: RawMessage, options: IngestOp
       bodyHtml,
       complete,
       links: sql.json(bodyHtml ? extractLinks(bodyHtml) : ((existing?.links as string[]) ?? [])),
-      media: sql.json(
-        (keepBody ? existing?.media : bodyHtml ? extractMedia(bodyHtml, raw.attachments ?? []) : existing?.media ?? []) as never
-      ),
+      media: sql.json(media as never),
       rfcMessageId: headers?.rfcMessageId ?? existing?.rfcMessageId ?? null,
       deliveryKey: key ?? existing?.deliveryKey ?? null,
       headersComplete: !!headers?.headersComplete || !!existing?.headersComplete,
@@ -137,7 +144,7 @@ export async function ingestMessage(sql: Sql, raw: RawMessage, options: IngestOp
   // A cross-posted copy reuses the canonical message's extraction; only the canonical copy's own
   // body changes (or a missing/outdated extraction) trigger another run.
   const outdated = !row.extractionVersion || !String(row.extractionVersion).startsWith(mode === 'llm' ? 'llm' : 'rules');
-  const needs = row.complete && recent && (outdated || (canonicalId === id && !unchanged));
+  const needs = row.complete && recent && (outdated || (canonicalId === id && !textUnchanged));
   if (needs) {
     const extractor = options.extractor ?? ((input) => extractEvents(input, mode));
     const result = await extractor({
@@ -153,6 +160,9 @@ export async function ingestMessage(sql: Sql, raw: RawMessage, options: IngestOp
     if (result.events.length) await markDuplicates(sql);
     outcome.extracted = true;
     outcome.events = result.events.length;
+  }
+  if (recent && row.complete) {
+    try { await forwardFlyer(sql, canonicalId, options.previews); } catch { /* Preview failure must never lose an event. */ }
   }
   return outcome;
 }

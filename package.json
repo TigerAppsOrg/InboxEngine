@@ -28,6 +28,7 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.126.0",
+    "@aws-sdk/client-s3": "^3.1185.0",
     "@hono/node-server": "^1.14.0",
     "@modelcontextprotocol/sdk": "^1.30.0",
     "chrono-node": "^2.8.0",
@@ -41,13 +42,13 @@
     "postgres": "^3.4.5",
     "sanitize-html": "^2.17.7",
     "tsx": "^4.20.5",
-    "zod": "^4.6.5"
+    "zod": "^4.6.5",
+    "sharp": "^0.35.5"
   },
   "devDependencies": {
     "@types/html-to-text": "^9.0.4",
     "@types/node": "^24.0.0",
     "@types/sanitize-html": "^2.16.1",
-    "sharp": "^0.35.5",
     "typescript": "^5.9.2"
   }
 }

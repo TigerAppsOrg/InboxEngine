@@ -8,6 +8,9 @@
 import { XMLParser } from 'fast-xml-parser';
 import { parseArchiveHeaders, type HeaderIdentity } from '../core/identity.ts';
 import { isValidListName } from '../core/listservs.ts';
+import { cleanMediaUrl } from '../core/media.ts';
+import { PREVIEW_LIMITS } from '../flyers/types.ts';
+import { stripListservSessions } from '../core/session-urls.ts';
 import { parseAddress } from '../core/sender.ts';
 
 export const LISTSERV_BASE = 'https://lists.princeton.edu/cgi-bin/wa';
@@ -35,6 +38,7 @@ export type ArchiveMessage = {
 };
 
 export class ListservError extends Error {}
+class UnsafeArchiveRedirect extends Error {}
 
 /** Strip LISTSERV session parameters (X, Y, P) from a URL. */
 export function cleanArchiveUrl(url: string): string {
@@ -62,7 +66,50 @@ export class ListservClient {
     return !!(this.email && this.password);
   }
 
-  async login(): Promise<void> {
+  /** Bounded binary downloads; credentials remain in memory, redirects are never followed. */
+  async downloadAttachment(locator: string, signal: AbortSignal, maxBytes: number = PREVIEW_LIMITS.fileBytes): Promise<Buffer> {
+    if (!Number.isInteger(maxBytes) || maxBytes < 1 || maxBytes > PREVIEW_LIMITS.fileBytes) throw new ListservError('Invalid attachment byte limit');
+    const clean = cleanMediaUrl(locator);
+    if (!clean || new URL(clean).origin !== 'https://lists.princeton.edu' || !new URL(clean).searchParams.has('A3'))
+      throw new ListservError('Unsupported attachment origin or locator');
+    try {
+      if (!this.auth) await this.login(signal);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        signal.throwIfAborted();
+        const response = await fetch(`${clean}&${this.auth}`, { redirect: 'manual', signal,
+          headers: { Cookie: this.cookie, 'User-Agent': USER_AGENT } });
+        if ((response.status >= 300 && response.status < 400) || Number(response.headers.get('content-length') || 0) > maxBytes) {
+          await response.body?.cancel(); throw new Error();
+        }
+        if (!response.ok && response.status !== 401 && response.status !== 403) { await response.body?.cancel(); throw new Error(); }
+        const reader = response.body?.getReader();
+        if (!reader) throw new Error();
+        const chunks: Buffer[] = [];
+        let size = 0;
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            size += value.byteLength;
+            if (size > maxBytes) throw new Error();
+            chunks.push(Buffer.from(value));
+          }
+        } catch (error) { await reader.cancel(); throw error; }
+        const bytes = Buffer.concat(chunks);
+        const html = /text\/html/i.test(response.headers.get('content-type') ?? '') || /^\s*<(?:!doctype|html)/i.test(bytes.subarray(0, 100).toString());
+        if (html || response.status === 401 || response.status === 403) {
+          if (attempt === 0 && (response.status === 401 || response.status === 403 || /login required|name=["']?LOGIN|log in/i.test(bytes.toString('utf8')))) {
+            await this.login(signal); continue;
+          }
+          throw new Error();
+        }
+        return bytes;
+      }
+    } catch { throw new ListservError('Attachment download failed or exceeded limits'); }
+    throw new ListservError('Attachment session could not be renewed');
+  }
+
+  async login(signal?: AbortSignal): Promise<void> {
     if (!this.configured) throw new ListservError('LISTSERV_EMAIL and LISTSERV_PASSWORD are required');
     const body = new URLSearchParams({ LOGIN1: '', Y: this.email, p: this.password, e: 'Log In', X: '' });
     const res = await fetch(LISTSERV_BASE, {
@@ -70,7 +117,7 @@ export class ListservClient {
       body,
       redirect: 'manual',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': USER_AGENT },
-      signal: AbortSignal.timeout(20_000)
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000)
     });
     const page = await res.text();
     const cookie = res.headers
@@ -86,32 +133,49 @@ export class ListservClient {
   private async raw(url: string): Promise<{ status: number; text: string; bytes: Buffer }> {
     const wait = this.lastRequest + this.minIntervalMs - Date.now();
     if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-    let lastError: unknown;
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
         this.lastRequest = Date.now();
-        const res = await fetch(url, {
-          headers: { Cookie: this.cookie, 'User-Agent': USER_AGENT },
-          signal: AbortSignal.timeout(20_000)
-        });
-        const bytes = Buffer.from(await res.arrayBuffer());
-        if (res.status >= 500) throw new ListservError(`LISTSERV ${res.status}`);
-        return { status: res.status, bytes, text: bytes.toString('utf8') };
+        let target = url;
+        for (let hop = 0; hop < 4; hop++) {
+          const res = await fetch(target, {
+            redirect: 'manual', headers: { Cookie: this.cookie, 'User-Agent': USER_AGENT },
+            signal: AbortSignal.timeout(20_000)
+          });
+          if (res.status >= 300 && res.status < 400) {
+            await res.body?.cancel();
+            const location = res.headers.get('location');
+            if (!location) throw new UnsafeArchiveRedirect();
+            const next = new URL(location, target);
+            if (next.origin !== 'https://lists.princeton.edu' || next.pathname !== '/cgi-bin/wa'
+              || next.username || next.password || hop === 3) throw new UnsafeArchiveRedirect();
+            for (const key of [...next.searchParams.keys()])
+              if (['X', 'Y', 'PASSWORD'].includes(key.toUpperCase())) next.searchParams.delete(key);
+            target = `${next.toString()}${next.search ? '&' : '?'}${this.auth}`;
+            continue;
+          }
+          const bytes = Buffer.from(await res.arrayBuffer());
+          if (res.status >= 500) throw new ListservError(`LISTSERV ${res.status}`);
+          return { status: res.status, bytes, text: bytes.toString('utf8') };
+        }
       } catch (error) {
-        lastError = error;
+        if (error instanceof UnsafeArchiveRedirect) break;
         await new Promise((r) => setTimeout(r, 1000 * 2 ** attempt));
       }
     }
-    throw lastError;
+    throw new ListservError('LISTSERV request failed');
   }
 
   /** Authenticated GET; logs in lazily and once more if the session expired. */
   async get(pathOrUrl: string): Promise<string> {
+    let target: URL;
+    try { target = new URL(pathOrUrl, LISTSERV_BASE); }
+    catch { throw new ListservError('Unsupported LISTSERV origin'); }
+    if (target.origin !== 'https://lists.princeton.edu' || target.pathname !== '/cgi-bin/wa' || target.username || target.password) throw new ListservError('Unsupported LISTSERV origin');
     if (!this.auth) await this.login();
-    const withAuth = () => {
-      const url = pathOrUrl.startsWith('http') ? pathOrUrl : `${LISTSERV_BASE}${pathOrUrl}`;
-      return `${url}${url.includes('?') ? '&' : '?'}${this.auth}`;
-    };
+    for (const key of [...target.searchParams.keys()])
+      if (['X', 'Y', 'PASSWORD'].includes(key.toUpperCase())) target.searchParams.delete(key);
+    const withAuth = () => `${target.toString()}${target.search ? '&' : '?'}${this.auth}`;
     let res = await this.raw(withAuth());
     if (/Login Required/i.test(res.text)) {
       await this.login();
@@ -171,13 +235,13 @@ export class ListservClient {
     const htmlPart = attachments.find((a) => a.type.includes('text/html'));
     if (htmlPart) {
       const bodyHtml = await this.get(htmlPart.url.replace('&header=1', ''));
-      return { headers, bodyHtml, bodyPlain: null, attachments: attachments.map((a) => ({ ...a, url: cleanArchiveUrl(a.url) })) };
+      return { headers, bodyHtml: stripListservSessions(bodyHtml), bodyPlain: null, attachments: attachments.map((a) => ({ ...a, url: cleanMediaUrl(a.url) ?? cleanArchiveUrl(a.url) })) };
     }
     const plainPart = attachments.find((a) => a.type.includes('text/plain'));
     if (plainPart) {
       const bodyPlain = await this.get(plainPart.url.replace('&header=1', ''));
       const escaped = bodyPlain.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-      return { headers, bodyHtml: `<pre>${escaped}</pre>`, bodyPlain, attachments: attachments.map((a) => ({ ...a, url: cleanArchiveUrl(a.url) })) };
+      return { headers, bodyHtml: stripListservSessions(`<pre>${escaped}</pre>`), bodyPlain: stripListservSessions(bodyPlain), attachments: attachments.map((a) => ({ ...a, url: cleanMediaUrl(a.url) ?? cleanArchiveUrl(a.url) })) };
     }
     return null;
   }

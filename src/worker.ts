@@ -1,3 +1,4 @@
+import { refreshFlyers } from './flyers/forward.ts';
 /**
  * LISTSERV archive poller. Each cycle: read the newest RSS window per list, store new messages
  * as previews, then fetch full bodies + original headers for a bounded number of recent
@@ -140,6 +141,7 @@ export async function runPoller(sql: Sql, signal: AbortSignal, config = pollConf
           console.log(`[poll] ${list}: +${stats.created} new, ${stats.bodies} bodies, ${stats.events} events`);
       }
     }
+    try { await refreshFlyers(sql); } catch { console.error('[flyers] Preview refresh failed'); }
     const delay = Math.max(1000, interval - (Date.now() - started));
     await new Promise<void>((resolve) => {
       const t = setTimeout(resolve, delay);
