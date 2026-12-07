@@ -53,21 +53,27 @@ test('reminder emails for the same event collapse to the first announcement', { 
   const { db, closeDb } = await import('../src/store/db.ts');
   const { ingestMessage } = await import('../src/pipeline.ts');
   const sql = db();
-  const now = new Date('2026-09-28T15:00:00Z');
+  // Duplicate collapsing only considers events that haven't ended (it compares with the database's
+  // real clock), so the emails are sent a week from today: 13:00 and 14:00 UTC are morning in
+  // Princeton, and "tonight at 5:30pm" is that evening.
+  const day = new Date();
+  day.setUTCDate(day.getUTCDate() + 7);
+  const at = (time: string) => `${day.toISOString().slice(0, 10)}T${time}Z`;
+  const now = new Date(at('15:00:00'));
   const mk = (id: string, subject: string, sentAt: string) => ({
     listserv: 'FREEFOOD', archiveId: id, subject, authorName: 'MealMates', authorEmail: 'm@princeton.edu',
     sentAt: new Date(sentAt), bodyHtml: '<p>MealMates dinner tonight at 5:30pm in Whitman College. Free food!</p>', complete: true
   });
-  await ingestMessage(sql, mk('r1', 'MealMates Dinner tonight', '2026-09-28T13:00:00Z'), { now });
-  await ingestMessage(sql, mk('r2', 'REMINDER: MealMates Dinner tonight', '2026-09-28T14:00:00Z'), { now });
+  await ingestMessage(sql, mk('r1', 'MealMates Dinner tonight', at('13:00:00')), { now });
+  await ingestMessage(sql, mk('r2', 'REMINDER: MealMates Dinner tonight', at('14:00:00')), { now });
   const active = await sql`SELECT title FROM events WHERE status = 'active' AND title ILIKE '%MealMates%'`;
   const dupes = await sql`SELECT duplicate_of FROM events WHERE status = 'duplicate' AND title ILIKE '%MealMates%'`;
   assert.equal(active.length, 1);
   assert.equal(dupes.length, 1);
   const { listEvents } = await import('../src/queries.ts');
-  const [kept] = (await listEvents(sql, { from: '2026-09-28T00:00:00Z', query: 'MealMates' })).results;
+  const [kept] = (await listEvents(sql, { from: at('00:00:00'), query: 'MealMates' })).results;
   assert.equal(kept.announcements.emails, 2, 'the reminder counts as a second announcement');
-  assert.equal(kept.announcements.firstAnnouncedAt, '2026-09-28T13:00:00.000Z');
+  assert.equal(kept.announcements.firstAnnouncedAt, at('13:00:00.000'));
   await closeDb();
 });
 
