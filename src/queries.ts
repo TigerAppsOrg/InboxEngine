@@ -12,7 +12,7 @@ import {
   forumCategory,
   type Organization
 } from './orgs/index.ts';
-import { isResidential } from './core/index.ts';
+import { isResidential, stripSignOff } from './core/index.ts';
 
 const INBOX_ORIGIN = () => (process.env.INBOX_ORIGIN || 'https://inbox.tigerapps.org').replace(/\/$/, '');
 const PUBLIC_ORIGIN = () => (process.env.PUBLIC_ORIGIN || '').replace(/\/$/, '');
@@ -147,6 +147,20 @@ export type EventFilters = {
   offset?: number;
 };
 
+/** Longest description returned; consumers truncate further if they need to. */
+const DESCRIPTION_MAX = 20000;
+
+/**
+ * The event's full text for display: the announcing email's body when that email describes only
+ * this event (a digest's body would describe all of them), else the official description, else the
+ * extracted summary. Closing sign-offs ("Warmly, …", "–PBMES") are removed.
+ */
+function eventDescription(r: Row): string {
+  const body = r.source === 'listserv' && Number(r.messageEventCount ?? 0) <= 1 ? String(r.messageBody || '') : '';
+  const text = (body || String(r.description || '') || String(r.summary || '')).trim();
+  return stripSignOff(text).slice(0, DESCRIPTION_MAX);
+}
+
 function eventPayload(r: Row) {
   const hostId = (r.hostOrgId as string) ?? null;
   const host = hostId ? getOrganization(hostId) : undefined;
@@ -155,6 +169,7 @@ function eventPayload(r: Row) {
     status: String(r.status) as 'active' | 'withdrawn' | 'duplicate',
     title: String(r.title),
     summary: String(r.summary || ''),
+    description: eventDescription(r),
     startsAt: new Date(r.startsAt as string).toISOString(),
     endsAt: r.endsAt ? new Date(r.endsAt as string).toISOString() : null,
     timePrecision: String(r.timePrecision) as 'exact' | 'date',
@@ -216,6 +231,8 @@ function eventPayload(r: Row) {
 
 const EVENT_COLUMNS = (sql: Sql) => sql`
   e.*, m.subject, m.sender_name, m.sent_at, m.source_url,
+  left(m.body_text, ${DESCRIPTION_MAX}) AS message_body,
+  (SELECT count(*)::int FROM events s WHERE s.message_id = e.message_id AND s.status <> 'withdrawn') AS message_event_count,
   (SELECT array_agg(listserv ORDER BY listserv) FROM message_lists l WHERE l.message_id = e.message_id) AS lists,
   (SELECT count(*)::int FROM events d WHERE d.duplicate_of = e.id) AS repeat_count,
   (SELECT array_agg(DISTINCT l2.listserv) FROM events d JOIN message_lists l2 ON l2.message_id = d.message_id

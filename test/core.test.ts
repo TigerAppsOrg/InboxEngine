@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { displayText, messagePreview, readableText, resolveSender, messageId, parseArchiveHeaders, deliveryKey, sameDelivery, cleanMediaUrl } from '../src/core/index.ts';
+import { displayText, stripSignOff, messagePreview, readableText, resolveSender, messageId, parseArchiveHeaders, deliveryKey, sameDelivery, cleanMediaUrl } from '../src/core/index.ts';
 
 test('HoagieMail footer is hidden but author signature kept', () => {
   const body = 'Come to our event!\n- Jane\n\nThis email was instantly sent to all college listservs with Hoagie Mail. Email composed by Jane Doe (jdoe@princeton.edu) — if you believe this email is offensive, please report it to hoagie@princeton.edu.';
@@ -52,4 +52,30 @@ test('media URLs drop LISTSERV session params but keep the attachment offset', (
   const url = cleanMediaUrl('https://lists.princeton.edu/cgi-bin/wa?A3=ind2609&L=X&P=123&X=SECRET&Y=me@x');
   assert.ok(url && url.includes('P=123') && !url.includes('SECRET') && !url.includes('Y='));
   assert.equal(cleanMediaUrl('javascript:alert(1)'), null);
+});
+
+test('closing sign-offs are stripped from the end of an email', () => {
+  const pbmes = 'Dinner with Professor Link.\n\n\nInterested? RSVP at THIS LINK.\n\n\nEXCITED TO SEE YOU THERE!\n\n\n–PBMES';
+  assert.equal(stripSignOff(pbmes), 'Dinner with Professor Link.\n\n\nInterested? RSVP at THIS LINK.');
+  const soma = 'Talk at 5pm.\n\nFeel free to reach out to somabioethics@princeton.edu with any questions!\n\n\nWarmly,\n\nSoma: Princeton Undergraduate Bioethics Collective';
+  assert.equal(stripSignOff(soma), 'Talk at 5pm.\n\nFeel free to reach out to somabioethics@princeton.edu with any questions!');
+  const verkada = 'Join us for pizza.\n\nLooking forward to seeing everyone there!\n\n\nLucy Chen\n\nVerkada Campus Ambassador';
+  assert.equal(stripSignOff(verkada), 'Join us for pizza.');
+  // No comma required; any punctuation or emoji; name on the same line.
+  for (const closing of ['Best regards\nJane Doe', 'Best!', 'Cheers 🐯', 'See you soon!!', 'Can’t wait to see you all there!\nThe Board', "Can't wait to see y'all", 'Best, Jane', 'Thanks so much.\nACM Officers'])
+    assert.equal(stripSignOff(`Event info.\n\n${closing}`), 'Event info.', closing);
+});
+
+test('event details and ordinary closing sentences are never stripped', () => {
+  for (const body of [
+    'Join us!\n\nLocation: Frist 302\nTime: 5–7 PM\nFree boba!',
+    'Bring:\n- Laptop\n- Charger',
+    'Event info.\nThanks so much for coming out last week to our dinner',
+    'Event info.\nThanks, and see you all at dinner in Frist on Friday',
+    'Event info.\nBest,\nDinner at 6pm',
+    'Event info.\nBest,\nJane (jdoe@princeton.edu)',
+    'Event info.\nBest of luck to all applicants',
+    'See you there!'
+  ])
+    assert.equal(stripSignOff(body), body);
 });

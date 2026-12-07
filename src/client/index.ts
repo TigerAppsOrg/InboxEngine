@@ -31,7 +31,14 @@ export type EngineEvent = {
   /** Only 'active' events should be shown; 'duplicate' repeats an official MyPrincetonU event. */
   status: 'active' | 'withdrawn' | 'duplicate';
   title: string;
+  /** Short extracted teaser (a few paragraphs or sentences). */
   summary: string;
+  /**
+   * Full text for an event page: the announcing email's body (delivery footers and closing
+   * sign-offs removed) or the official MyPrincetonU description. Falls back to `summary` when the
+   * email announced several events. At most 20,000 characters.
+   */
+  description: string;
   startsAt: string;
   endsAt: string | null;
   timePrecision: 'exact' | 'date';

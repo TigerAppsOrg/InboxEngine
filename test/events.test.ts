@@ -58,6 +58,9 @@ test('official MyPrincetonU items map to authoritative events', () => {
   assert.equal(e.hostOrgId, 'mpu:52941');
   assert.equal(e.locationId, 'friend-center');
   assert.ok(e.freeFood && e.publishable && e.tags.includes('free food'));
+  const long = mapMpuItem({ eventId: '3', title: 'Talk', eventStartDateTime: '2026-10-01T19:30:00-04:00', fullDescription: `<p>${'word '.repeat(600)}end</p>` })!;
+  assert.equal(long.summary.length, 1500);
+  assert.ok(long.description.endsWith('end'), 'the full official description is kept');
   const ongoing = mapMpuItem({ eventId: '2', title: 'Interest list', eventStartDateTime: '2026-06-01T13:00:00-04:00', eventEndDateTime: '2026-12-31T13:00:00-05:00', eventLocation: 'Private Location (sign in to display)' })!;
   assert.equal(ongoing.publishable, false);
   assert.equal(ongoing.locationText, null);

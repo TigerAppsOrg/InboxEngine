@@ -91,6 +91,7 @@ export function mapMpuItem(item: Item) {
     status: str(item.eventDelete) === '1' ? 'withdrawn' : 'active',
     title: title.slice(0, 200),
     summary: description.slice(0, 1500),
+    description: description.slice(0, 20000),
     startsAt: start,
     endsAt: end && Number.isFinite(end.getTime()) && end > start ? end : null,
     timePrecision: allDay ? 'date' : 'exact',
@@ -165,7 +166,7 @@ export async function syncMpuEvents(sql: Sql, fetchImpl: typeof fetch = fetch) {
       INSERT INTO events ${sql(row)}
       ON CONFLICT (source, external_id) DO UPDATE SET
         external_url = excluded.external_url, image_url = excluded.image_url, status = excluded.status,
-        title = excluded.title, summary = excluded.summary, starts_at = excluded.starts_at, ends_at = excluded.ends_at,
+        title = excluded.title, summary = excluded.summary, description = excluded.description, starts_at = excluded.starts_at, ends_at = excluded.ends_at,
         time_precision = excluded.time_precision, location_text = excluded.location_text, location_id = excluded.location_id,
         location_name = excluded.location_name, latitude = excluded.latitude, longitude = excluded.longitude,
         room = excluded.room, online = excluded.online, tags = excluded.tags, free_food = excluded.free_food,
@@ -173,8 +174,8 @@ export async function syncMpuEvents(sql: Sql, fetchImpl: typeof fetch = fetch) {
         publishable = excluded.publishable, extraction_version = excluded.extraction_version,
         series_id = excluded.series_id, series_size = excluded.series_size,
         updated_at = now(), revision = nextval('revision_seq')
-      WHERE (events.title, events.summary, events.starts_at, events.ends_at, events.location_text, events.status, events.image_url, events.publishable, events.series_size)
-        IS DISTINCT FROM (excluded.title, excluded.summary, excluded.starts_at, excluded.ends_at, excluded.location_text, excluded.status, excluded.image_url, excluded.publishable, excluded.series_size)
+      WHERE (events.title, events.summary, events.description, events.starts_at, events.ends_at, events.location_text, events.status, events.image_url, events.publishable, events.series_size)
+        IS DISTINCT FROM (excluded.title, excluded.summary, excluded.description, excluded.starts_at, excluded.ends_at, excluded.location_text, excluded.status, excluded.image_url, excluded.publishable, excluded.series_size)
       RETURNING id`;
     if (out) changed++;
   }
