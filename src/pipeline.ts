@@ -150,7 +150,7 @@ export async function ingestMessage(sql: Sql, raw: RawMessage, options: IngestOp
       organizationName: (row.organizationName as string) ?? null
     });
     await saveExtraction(sql, canonicalId, result);
-    if (result.events.length) await markDuplicates(sql);
+    if (result.events.length) await markDuplicates(sql, now);
     outcome.extracted = true;
     outcome.events = result.events.length;
   }

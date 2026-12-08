@@ -191,13 +191,14 @@ export async function syncMpuEvents(sql: Sql, fetchImpl: typeof fetch = fetch) {
 /**
  * Listserv extractions that repeat an official event (same host or no host, start within 45
  * minutes, overlapping title words) become `duplicate` of the official record.
+ * `now` sets the recency window; callers that inject a clock (ingest, tests) pass theirs.
  */
-export async function markDuplicates(sql: Sql): Promise<number> {
+export async function markDuplicates(sql: Sql, now: Date = new Date()): Promise<number> {
   const official = await sql`
     UPDATE events l SET status = 'duplicate', duplicate_of = o.id, updated_at = now(), revision = nextval('revision_seq')
     FROM events o
     WHERE l.source = 'listserv' AND l.status = 'active' AND o.source = 'myprincetonu' AND o.status = 'active'
-      AND l.starts_at > now() - interval '1 day'
+      AND l.starts_at > ${now}::timestamptz - interval '1 day'
       AND abs(extract(epoch FROM l.starts_at - o.starts_at)) <= 2700
       AND (l.host_org_id IS NULL OR l.host_org_id = o.host_org_id)
       AND (
@@ -213,7 +214,7 @@ export async function markDuplicates(sql: Sql): Promise<number> {
     WHERE l.source = 'listserv' AND o.source = 'listserv' AND l.id <> o.id
       AND l.status = 'active' AND o.status = 'active'
       AND (o.created_at, o.id) < (l.created_at, l.id)
-      AND l.starts_at > now() - interval '1 day'
+      AND l.starts_at > ${now}::timestamptz - interval '1 day'
       AND abs(extract(epoch FROM l.starts_at - o.starts_at)) <= 1800
       AND (l.host_org_id IS NULL OR o.host_org_id IS NULL OR l.host_org_id = o.host_org_id)
       AND (
